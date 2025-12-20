@@ -54,9 +54,9 @@ st.markdown("""
 
 
 @st.cache_resource
-def initialize_pipeline():
-    """Initialize RAG pipeline (cached)"""
-    return RAGPipeline()
+def initialize_pipeline(use_local: bool):
+    """Initialize RAG pipeline (cached by mode)"""
+    return RAGPipeline(use_local=use_local)
 
 
 def format_confidence(confidence: float) -> str:
@@ -81,9 +81,16 @@ def main():
     st.markdown('<div class="main-header">📚 Document Intelligence Q&A Agent</div>', unsafe_allow_html=True)
     st.markdown("**Upload documents and ask questions using AI-powered search**")
     
-    # Initialize pipeline
+    # Sidebar settings first (mode toggle)
+    with st.sidebar:
+        st.subheader("⚙️ Settings")
+        use_local_mode = st.toggle("Use Local Mode (offline)", value=settings.use_local_mode, help="Disable external APIs and use local embeddings + local generator")
+        top_k = st.slider("Number of sources", 1, 10, settings.top_k)
+        show_sources = st.checkbox("Show source citations", value=True)
+
+    # Initialize pipeline with selected mode
     try:
-        pipeline = initialize_pipeline()
+        pipeline = initialize_pipeline(use_local_mode)
     except Exception as e:
         st.error(f"Failed to initialize pipeline: {e}")
         st.info("Make sure you have set your OPENAI_API_KEY in the .env file")
@@ -154,11 +161,6 @@ def main():
             st.info("No documents uploaded yet")
         
         st.divider()
-        
-        # Settings
-        st.subheader("⚙️ Settings")
-        top_k = st.slider("Number of sources", 1, 10, settings.top_k)
-        show_sources = st.checkbox("Show source citations", value=True)
     
     # Main content area
     col1, col2 = st.columns([2, 1])

@@ -1,19 +1,32 @@
-"""Generator module for creating answers using LLM"""
+"""Generator module for creating answers using LLM or Local Mode"""
 
 from typing import Dict, Any, Optional, List
-from openai import OpenAI
+try:
+    from openai import OpenAI  # type: ignore
+except Exception:
+    OpenAI = None  # type: ignore
 from .config import settings
 
 
 class Generator:
-    """Generates answers using OpenAI GPT models"""
+    """Generates answers using OpenAI GPT models or a local heuristic"""
     
-    def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or settings.openai_api_key
-        self.model = settings.model_name
-        self.temperature = settings.temperature
-        self.max_tokens = settings.max_tokens
-        self.client = OpenAI(api_key=self.api_key)
+    def __init__(self, api_key: Optional[str] = None, use_local: Optional[bool] = None):
+        self.use_local = settings.use_local_mode if use_local is None else use_local
+        if self.use_local:
+            self.api_key = None
+            self.model = "local-keyword-generator"
+            self.temperature = settings.temperature
+            self.max_tokens = settings.max_tokens
+            self.client = None
+        else:
+            self.api_key = api_key or settings.openai_api_key
+            self.model = settings.model_name
+            self.temperature = settings.temperature
+            self.max_tokens = settings.max_tokens
+            if OpenAI is None:
+                raise RuntimeError("OpenAI client not available; set USE_LOCAL_MODE=true or install openai")
+            self.client = OpenAI(api_key=self.api_key)
     
     def generate_answer(
         self,
@@ -32,42 +45,40 @@ class Generator:
         Returns:
             Dictionary containing answer and metadata
         """
-        # Construct system prompt
-        system_prompt = self._create_system_prompt()
-        
-        # Construct user prompt
-        user_prompt = self._create_user_prompt(query, context)
-        
-        # Build messages
-        messages = [{"role": "system", "content": system_prompt}]
-        
-        # Add conversation history if provided
-        if conversation_history:
-            messages.extend(conversation_history)
-        
-        messages.append({"role": "user", "content": user_prompt})
-        
-        # Call OpenAI API
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            temperature=self.temperature,
-            max_tokens=self.max_tokens
-        )
-        
-        answer = response.choices[0].message.content
-        
-        # Calculate confidence based on context relevance
-        confidence = self._calculate_confidence(context, answer)
-        
-        return {
-            "answer": answer,
-            "confidence": confidence,
-            "model": self.model,
-            "tokens_used": response.usage.total_tokens,
-            "prompt_tokens": response.usage.prompt_tokens,
-            "completion_tokens": response.usage.completion_tokens
-        }
+        if self.use_local:
+            answer = self._local_generate(query, context)
+            confidence = self._calculate_confidence(context, answer)
+            return {
+                "answer": answer,
+                "confidence": confidence,
+                "model": self.model,
+                "tokens_used": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+            }
+        else:
+            system_prompt = self._create_system_prompt()
+            user_prompt = self._create_user_prompt(query, context)
+            messages = [{"role": "system", "content": system_prompt}]
+            if conversation_history:
+                messages.extend(conversation_history)
+            messages.append({"role": "user", "content": user_prompt})
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                temperature=self.temperature,
+                max_tokens=self.max_tokens
+            )
+            answer = response.choices[0].message.content
+            confidence = self._calculate_confidence(context, answer)
+            return {
+                "answer": answer,
+                "confidence": confidence,
+                "model": self.model,
+                "tokens_used": response.usage.total_tokens,
+                "prompt_tokens": response.usage.prompt_tokens,
+                "completion_tokens": response.usage.completion_tokens
+            }
     
     def generate_streaming_answer(
         self,
@@ -84,25 +95,28 @@ class Generator:
         Yields:
             Chunks of the generated answer
         """
-        system_prompt = self._create_system_prompt()
-        user_prompt = self._create_user_prompt(query, context)
-        
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt}
-        ]
-        
-        stream = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            temperature=self.temperature,
-            max_tokens=self.max_tokens,
-            stream=True
-        )
-        
-        for chunk in stream:
-            if chunk.choices[0].delta.content is not None:
-                yield chunk.choices[0].delta.content
+        if self.use_local:
+            # Simple streaming: yield characters of the local answer
+            answer = self._local_generate(query, context)
+            for ch in answer:
+                yield ch
+        else:
+            system_prompt = self._create_system_prompt()
+            user_prompt = self._create_user_prompt(query, context)
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ]
+            stream = self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                temperature=self.temperature,
+                max_tokens=self.max_tokens,
+                stream=True
+            )
+            for chunk in stream:
+                if chunk.choices[0].delta.content is not None:
+                    yield chunk.choices[0].delta.content
     
     def _create_system_prompt(self) -> str:
         """Create system prompt for the LLM"""
@@ -171,6 +185,22 @@ Please provide a clear, accurate answer based solely on the context provided abo
         
         # Ensure confidence is between 0 and 1
         return max(0.0, min(1.0, confidence))
+
+    def _local_generate(self, query: str, context: str) -> str:
+        """Local heuristic answer: select sentences in context matching query keywords."""
+        import re
+        q_tokens = [w for w in query.lower().split() if len(w) > 3]
+        if not context.strip():
+            return "I couldn't find relevant information in the documents."
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", context) if s.strip()]
+        scored = []
+        for s in sentences:
+            score = sum(1 for w in q_tokens if w in s.lower())
+            if score > 0:
+                scored.append((score, s))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        selected = [s for _, s in scored[:3]] or sentences[:2]
+        return " ".join(selected)
     
     def generate_summary(self, text: str, max_length: int = 200) -> str:
         """

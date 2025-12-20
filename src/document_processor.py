@@ -14,7 +14,7 @@ import pdfplumber
 from docx import Document as DocxDocument
 
 # Text Processing
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from bs4 import BeautifulSoup
 import tiktoken
 

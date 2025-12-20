@@ -18,7 +18,8 @@ class RAGPipeline:
     def __init__(
         self,
         vector_store: Optional[VectorStore] = None,
-        openai_api_key: Optional[str] = None
+        openai_api_key: Optional[str] = None,
+        use_local: Optional[bool] = None
     ):
         """
         Initialize RAG pipeline components
@@ -29,13 +30,13 @@ class RAGPipeline:
         """
         # Initialize components
         self.document_processor = DocumentProcessor()
-        self.embedding_generator = EmbeddingGenerator(api_key=openai_api_key)
+        self.embedding_generator = EmbeddingGenerator(api_key=openai_api_key, use_local=use_local)
         self.vector_store = vector_store or create_vector_store()
         self.retriever = Retriever(
             vector_store=self.vector_store,
             embedding_generator=self.embedding_generator
         )
-        self.generator = Generator(api_key=openai_api_key)
+        self.generator = Generator(api_key=openai_api_key, use_local=use_local)
         
         # Track processed documents
         self.processed_documents: Dict[str, Dict[str, Any]] = {}
@@ -125,7 +126,9 @@ class RAGPipeline:
                 "answer": "I couldn't find any relevant information in the documents to answer your question.",
                 "confidence": 0.0,
                 "sources": [],
-                "processing_time": round(time.time() - start_time, 2)
+                "processing_time": round(time.time() - start_time, 2),
+                "tokens_used": 0,
+                "model": settings.model_name
             }
         
         # Get formatted context
@@ -200,13 +203,39 @@ class RAGPipeline:
         Returns:
             List of document metadata
         """
-        return [
-            {
-                "document_id": doc_id,
-                **metadata
-            }
-            for doc_id, metadata in self.processed_documents.items()
-        ]
+        # If we have tracked documents, return them
+        if self.processed_documents:
+            return [
+                {
+                    "document_id": doc_id,
+                    **metadata
+                }
+                for doc_id, metadata in self.processed_documents.items()
+            ]
+        # Otherwise, derive summary from vector store if possible
+        docs = []
+        try:
+            # FAISS-backed: use internal docstore
+            if hasattr(self.vector_store, "doc_id_to_indices") and hasattr(self.vector_store, "docstore"):
+                for doc_id, indices in getattr(self.vector_store, "doc_id_to_indices").items():
+                    filename = None
+                    # Find first chunk for filename
+                    for idx in indices:
+                        chunk = getattr(self.vector_store, "docstore").get(int(idx))
+                        if chunk and chunk.get("metadata") and chunk["metadata"].get("filename"):
+                            filename = chunk["metadata"]["filename"]
+                            break
+                    docs.append({
+                        "document_id": doc_id,
+                        "filename": filename or "Unknown",
+                        "file_type": "unknown",
+                        "chunk_count": len(indices),
+                        "processed_at": "unknown",
+                        "metadata": {}
+                    })
+        except Exception:
+            pass
+        return docs
     
     def get_document_info(self, document_id: str) -> Optional[Dict[str, Any]]:
         """

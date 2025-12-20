@@ -48,9 +48,10 @@ class VectorStore(ABC):
 class FAISSVectorStore(VectorStore):
     """FAISS-based vector store for local similarity search"""
     
-    def __init__(self, dimension: int = 1536):
-        self.dimension = dimension
-        self.index = faiss.IndexFlatL2(dimension)
+    def __init__(self, dimension: Optional[int] = None):
+        self.dimension = dimension if dimension is not None else 0
+        # Initialize index lazily if dimension is None or mismatched
+        self.index = faiss.IndexFlatL2(dimension) if dimension else None
         self.docstore: Dict[int, Dict[str, Any]] = {}
         self.doc_id_to_indices: Dict[str, List[int]] = {}
         self.next_id = 0
@@ -61,6 +62,12 @@ class FAISSVectorStore(VectorStore):
             raise ValueError("Number of chunks must match number of embeddings")
         
         embeddings_array = np.array(embeddings).astype('float32')
+        if self.index is None:
+            # Lazy initialize index based on embedding dimension
+            self.dimension = int(embeddings_array.shape[1])
+            self.index = faiss.IndexFlatL2(self.dimension)
+        elif int(embeddings_array.shape[1]) != self.dimension:
+            raise ValueError(f"Embedding dimension {embeddings_array.shape[1]} does not match index dimension {self.dimension}")
         
         # Add to FAISS index
         self.index.add(embeddings_array)
@@ -89,7 +96,7 @@ class FAISSVectorStore(VectorStore):
         document_ids: Optional[List[str]] = None
     ) -> List[Dict[str, Any]]:
         """Search for k most similar chunks"""
-        if self.index.ntotal == 0:
+        if self.index is None or self.index.ntotal == 0:
             return []
         
         query_array = np.array([query_embedding]).astype('float32')
@@ -150,6 +157,8 @@ class FAISSVectorStore(VectorStore):
         path.mkdir(parents=True, exist_ok=True)
         
         # Save FAISS index
+        if self.index is None:
+            raise ValueError("FAISS index is not initialized")
         faiss.write_index(self.index, str(path / "index.faiss"))
         
         # Save metadata
@@ -169,6 +178,7 @@ class FAISSVectorStore(VectorStore):
         
         # Load FAISS index
         self.index = faiss.read_index(str(path / "index.faiss"))
+        self.dimension = self.index.d
         
         # Load metadata
         with open(path / "docstore.pkl", "rb") as f:

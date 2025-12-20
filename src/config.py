@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     # Vector Store Configuration
     vector_store: Literal["faiss", "chromadb", "pinecone"] = Field("faiss", env="VECTOR_STORE")
     chroma_persist_dir: str = Field("./data/chroma", env="CHROMA_PERSIST_DIR")
+    faiss_index_dir: str = Field("./data/faiss", env="FAISS_INDEX_DIR")
+    autosave_index: bool = Field(True, env="AUTOSAVE_INDEX")
     pinecone_api_key: str = Field("", env="PINECONE_API_KEY")
     pinecone_environment: str = Field("us-west1-gcp", env="PINECONE_ENVIRONMENT")
     pinecone_index: str = Field("doc-qa", env="PINECONE_INDEX")
@@ -35,6 +37,10 @@ class Settings(BaseSettings):
     temperature: float = Field(0.1, env="TEMPERATURE")
     max_tokens: int = Field(500, env="MAX_TOKENS")
     
+    # Local mode (no external API)
+    use_local_mode: bool = Field(False, env="USE_LOCAL_MODE")
+    local_embedding_model: str = Field("sentence-transformers/all-MiniLM-L6-v2", env="LOCAL_EMBEDDING_MODEL")
+    
     # Caching
     enable_cache: bool = Field(True, env="ENABLE_CACHE")
     cache_ttl: int = Field(3600, env="CACHE_TTL")
@@ -49,6 +55,8 @@ class Settings(BaseSettings):
     api_host: str = Field("0.0.0.0", env="API_HOST")
     api_port: int = Field(8000, env="API_PORT")
     api_workers: int = Field(4, env="API_WORKERS")
+    require_api_key: bool = Field(False, env="REQUIRE_API_KEY")
+    api_key: str = Field("", env="API_KEY")
     
     # Security
     max_upload_size: int = Field(52428800, env="MAX_UPLOAD_SIZE")
@@ -70,3 +78,12 @@ class Settings(BaseSettings):
 
 # Global settings instance
 settings = Settings()
+
+# Auto-tune defaults for Local Mode
+if settings.use_local_mode:
+    # Local hashed embeddings are noisier; use a lower threshold
+    try:
+        if settings.similarity_threshold > 0.4:
+            settings.similarity_threshold = 0.3
+    except Exception:
+        pass

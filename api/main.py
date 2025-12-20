@@ -1,6 +1,7 @@
 """FastAPI application for Document Intelligence Q&A Agent"""
 
-from fastapi import FastAPI, File, UploadFile, HTTPException, status
+from fastapi import FastAPI, File, UploadFile, HTTPException, status, Depends
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from typing import List, Optional
@@ -36,6 +37,18 @@ app.add_middleware(
 # Initialize RAG pipeline
 pipeline = RAGPipeline()
 
+# Simple API key auth
+bearer_scheme = HTTPBearer(auto_error=False)
+
+def require_auth(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
+    if not settings.require_api_key:
+        return True
+    provided = None
+    # Support Bearer token and X-API-Key header
+    if credentials and credentials.scheme.lower() == "bearer":
+        provided = credentials.credentials
+    return bool(settings.api_key) and provided == settings.api_key
+
 
 @app.on_event("startup")
 async def startup_event():
@@ -43,6 +56,16 @@ async def startup_event():
     print("🚀 Document Intelligence Q&A API started")
     print(f"📊 Using model: {settings.model_name}")
     print(f"🔍 Vector store: {settings.vector_store}")
+    # Attempt to load FAISS index if present
+    if settings.vector_store == "faiss":
+        try:
+            from pathlib import Path as _Path
+            idx_path = _Path(settings.faiss_index_dir)
+            if (idx_path / "index.faiss").exists():
+                pipeline.load_index(settings.faiss_index_dir)
+                print(f"📦 Loaded FAISS index from {settings.faiss_index_dir}")
+        except Exception as e:
+            print(f"⚠️ Failed to load index: {e}")
 
 
 @app.get("/", tags=["Root"])
@@ -67,7 +90,7 @@ async def health_check():
 
 
 @app.post("/upload", response_model=DocumentResponse, tags=["Documents"])
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(file: UploadFile = File(...), authorized: bool = Depends(require_auth)):
     """
     Upload and process a document
     
@@ -99,6 +122,12 @@ async def upload_document(file: UploadFile = File(...)):
         
         # Process document
         result = pipeline.add_document(tmp_path)
+        # Autosave index
+        try:
+            if settings.autosave_index and settings.vector_store == "faiss":
+                pipeline.save_index(settings.faiss_index_dir)
+        except Exception as _e:
+            pass
         
         # Clean up
         Path(tmp_path).unlink(missing_ok=True)
@@ -117,7 +146,7 @@ async def upload_document(file: UploadFile = File(...)):
 
 
 @app.post("/query", response_model=QueryResponse, tags=["Query"])
-async def query_documents(request: QueryRequest):
+async def query_documents(request: QueryRequest, authorized: bool = Depends(require_auth)):
     """
     Query processed documents with a question
     
@@ -147,7 +176,7 @@ async def query_documents(request: QueryRequest):
 
 
 @app.get("/documents", tags=["Documents"])
-async def list_documents():
+async def list_documents(authorized: bool = Depends(require_auth)):
     """List all processed documents"""
     try:
         documents = pipeline.list_documents()
@@ -160,7 +189,7 @@ async def list_documents():
 
 
 @app.get("/documents/{document_id}", tags=["Documents"])
-async def get_document(document_id: str):
+async def get_document(document_id: str, authorized: bool = Depends(require_auth)):
     """Get information about a specific document"""
     doc_info = pipeline.get_document_info(document_id)
     
@@ -174,7 +203,7 @@ async def get_document(document_id: str):
 
 
 @app.delete("/documents/{document_id}", tags=["Documents"])
-async def delete_document(document_id: str):
+async def delete_document(document_id: str, authorized: bool = Depends(require_auth)):
     """Delete a document from the system"""
     try:
         result = pipeline.delete_document(document_id)

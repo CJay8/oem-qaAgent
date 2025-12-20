@@ -9,11 +9,13 @@ openai==1.10.0
 langchain==0.1.4
 langchain-openai==0.0.5
 langchain-community==0.0.16
+langchain-text-splitters>=0.0.1
 
 # Vector Stores
-faiss-cpu==1.7.4
 chromadb==0.4.22
-pinecone-client==3.0.2
+sentence-transformers
+# pinecone-client is optional and version compatibility varies with Python; install if needed
+# pinecone-client
 
 # Document Processing
 PyPDF2==3.0.1
